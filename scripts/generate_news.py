@@ -87,8 +87,11 @@ def summarize_category(category: str, articles: list[dict], client=None) -> str:
 {articles_text}
 """
 
-    max_retries = 2
-    for attempt in range(max_retries):
+    max_server_retries = 4  # 503用: 30s→60s→120s（クォータ消費なし）
+    max_client_retries = 2  # 429用: 4s→8s
+    server_attempt = 0
+    client_attempt = 0
+    while True:
         try:
             response = client.models.generate_content(
                 model="gemini-2.5-flash",
@@ -99,10 +102,11 @@ def summarize_category(category: str, articles: list[dict], client=None) -> str:
             )
             return response.text
         except genai_errors.ServerError as e:
-            # 503: 1回のみリトライ（クォータ節約のため）
-            if attempt < max_retries - 1:
-                print(f"  [リトライ 1/1] サーバーエラー、30秒後に再試行...")
-                time.sleep(30)
+            server_attempt += 1
+            if server_attempt < max_server_retries:
+                wait = 30 * server_attempt  # 30s→60s→90s
+                print(f"  [503リトライ {server_attempt}/{max_server_retries-1}] サーバーエラー、{wait}秒後に再試行...")
+                time.sleep(wait)
             else:
                 raise
         except genai_errors.ClientError as e:
@@ -112,9 +116,10 @@ def summarize_category(category: str, articles: list[dict], client=None) -> str:
                 print(f"  [クォータ超過] 本日の上限に達しました。処理を中断します。")
                 raise
             # 分単位のレート制限のみリトライ
-            if "429" in err_str and attempt < max_retries - 1:
-                wait = 2 ** (attempt + 2)  # 4s → 8s → 16s → 32s
-                print(f"  [リトライ {attempt+1}/{max_retries}] 429レート制限、{wait}秒後に再試行...")
+            client_attempt += 1
+            if "429" in err_str and client_attempt < max_client_retries:
+                wait = 2 ** (client_attempt + 2)  # 8s→16s
+                print(f"  [429リトライ {client_attempt}/{max_client_retries-1}] レート制限、{wait}秒後に再試行...")
                 time.sleep(wait)
             else:
                 raise
